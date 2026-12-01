@@ -1,0 +1,109 @@
+---
+# Host preparation: system packages and Docker Engine (Debian, official repo).
+# Ref: https://docs.docker.com/engine/install/debian/
+
+- name: Install prerequisite system packages
+  ansible.builtin.apt:
+    name: [ca-certificates, curl, openssl, python3-pip, logrotate]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  become: true
+
+- name: Ensure /etc/apt/keyrings exists
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: "0755"
+  become: true
+
+- name: Download Docker GPG key
+  ansible.builtin.get_url:
+    url: https://download.docker.com/linux/debian/gpg
+    dest: /etc/apt/keyrings/docker.asc
+    mode: "0644"
+    force: false
+  become: true
+
+- name: Configure Docker APT repository
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/docker.list
+    content: >-
+      deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc]
+      https://download.docker.com/linux/debian {{ ansible_distribution_release }} stable
+    mode: "0644"
+  become: true
+  register: docker_repo
+
+- name: Install Docker CE packages
+  ansible.builtin.apt:
+    name: [docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin, docker-compose-plugin]
+    state: present
+    update_cache: "{{ docker_repo.changed }}"
+  become: true
+
+- name: Enable and start Docker
+  ansible.builtin.systemd:
+    name: docker
+    enabled: true
+    state: started
+  become: true
+
+- name: Add deploy user to the docker group
+  ansible.builtin.user:
+    name: "{{ deploy_user }}"
+    groups: docker
+    append: true
+  become: true
+
+# --- Host logs (bounded disk usage; see incident 2026-11 in setup.md) -------
+
+- name: Ensure journald drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    mode: "0755"
+  become: true
+
+- name: Cap systemd journal size
+  ansible.builtin.copy:
+    dest: /etc/systemd/journald.conf.d/50-lighthouse-ta.conf
+    content: |
+      # Managed by Ansible (role lighthouse) — local changes are overwritten.
+      [Journal]
+      SystemMaxUse={{ host_journald_max_use }}
+    mode: "0644"
+  become: true
+  notify: Restart journald
+
+- name: Enable the logrotate timer
+  ansible.builtin.systemd:
+    name: logrotate.timer
+    enabled: true
+    state: started
+  become: true
+  ignore_errors: "{{ ansible_check_mode }}"   # unit exists only once the package is installed
+
+- name: Check whether UFW is installed
+  ansible.builtin.stat:
+    path: /usr/sbin/ufw
+  register: host_ufw_bin
+
+- name: Read UFW logging level
+  ansible.builtin.command: ufw status verbose
+  register: host_ufw_status
+  changed_when: false
+  become: true
+  when: host_ufw_bin.stat.exists
+
+- name: Set UFW logging level
+  ansible.builtin.command: "ufw logging {{ host_ufw_logging }}"
+  become: true
+  when:
+    - host_ufw_bin.stat.exists
+    - _ufw_expected not in host_ufw_status.stdout
+  vars:
+    # `ufw status verbose` prints "Logging: off" or "Logging: on (low)"
+    _ufw_expected: >-
+      {{ 'Logging: off' if host_ufw_logging == 'off'
+         else 'Logging: on (' ~ host_ufw_logging ~ ')' }}

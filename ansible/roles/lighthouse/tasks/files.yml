@@ -1,0 +1,78 @@
+---
+# Deployment directory layout and rendered configuration files.
+
+- name: Create deployment directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_group }}"
+    mode: "0755"
+  loop:
+    - "{{ deploy_dir }}"
+    - "{{ deploy_dir }}/lighthouse"
+    - "{{ deploy_dir }}/lighthouse/seed"
+    - "{{ deploy_dir }}/caddy/data"
+    - "{{ deploy_dir }}/caddy/config"
+  become: true
+
+- name: Create signing key directory (filesystem KMS only)
+  ansible.builtin.file:
+    path: "{{ deploy_dir }}/lighthouse/data/signing"
+    state: directory
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_group }}"
+    mode: "0700"
+  when: lighthouse_kms == 'filesystem'
+  become: true
+
+- name: Render docker-compose.yml
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ deploy_dir }}/docker-compose.yml"
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_group }}"
+    mode: "0644"
+  become: true
+
+- name: Render Lighthouse config.yaml
+  ansible.builtin.template:
+    src: config.yaml.j2
+    dest: "{{ deploy_dir }}/lighthouse/config.yaml"
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_group }}"
+    mode: "0644"
+  become: true
+  notify: Restart lighthouse
+
+- name: Render endpoint seed file (input for lhmigrate config2db)
+  ansible.builtin.template:
+    src: endpoints-seed.yaml.j2
+    dest: "{{ deploy_dir }}/lighthouse/seed/endpoints-seed.yaml"
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_group }}"
+    mode: "0644"
+  become: true
+  register: lighthouse_seed_file
+
+- name: Render Caddyfile
+  ansible.builtin.template:
+    src: Caddyfile.j2
+    dest: "{{ deploy_dir }}/caddy/Caddyfile"
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_group }}"
+    mode: "0644"
+  become: true
+  notify: Restart caddy
+
+# Database credentials — owner-readable only. Compose recreates the services
+# whose environment changed on the next converge.
+- name: Render .env (credentials from Vault)
+  ansible.builtin.template:
+    src: env.j2
+    dest: "{{ deploy_dir }}/.env"
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_group }}"
+    mode: "0600"
+  become: true
+  no_log: true

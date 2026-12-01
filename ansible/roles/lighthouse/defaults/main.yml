@@ -1,0 +1,101 @@
+---
+# roles/lighthouse/defaults/main.yml
+#
+# Defaults shared by ALL environments (dev, prod, ...).
+# Environment-specific values live in ansible/inventories/<env>/group_vars/.
+# Keep this file the single source of truth so dev and prod cannot diverge.
+
+# ---------------------------------------------------------------------------
+# Identity — MUST be set per environment (inventories/<env>/group_vars).
+# ---------------------------------------------------------------------------
+# lighthouse_entity_id: "https://trust-anchor.example.org"
+
+# ---------------------------------------------------------------------------
+# Deployment layout
+# ---------------------------------------------------------------------------
+deploy_dir: "/opt/lighthouse-ta"
+compose_project: "lighthouse-ta"
+deploy_user: "{{ ansible_user | default(lookup('env', 'USER')) }}"
+deploy_group: "{{ deploy_user }}"
+
+# ---------------------------------------------------------------------------
+# Images (pinned — bump deliberately, never use rolling tags)
+# ---------------------------------------------------------------------------
+lighthouse_image: "oidfed/lighthouse:0.24.0"
+caddy_image: "caddy:2-alpine"
+postgres_image: "postgres:16-alpine"
+
+# ---------------------------------------------------------------------------
+# PostgreSQL (non-secret). Password: vault_postgres_password (Vault).
+# ---------------------------------------------------------------------------
+lighthouse_pg_user: "lighthouse"
+lighthouse_pg_db: "lighthouse"
+
+# ---------------------------------------------------------------------------
+# Signing keys
+#   kms: db  -> private keys stored in PostgreSQL (table private_keys_federation)
+#
+# lighthouse_bootstrap MUST stay false for every existing Trust Anchor.
+# Set it to true ONLY for the very first deploy of a brand-new TA
+# (-e lighthouse_bootstrap=true): Lighthouse then generates the TA keys.
+# With false, the role refuses to start Lighthouse if no keys are in the DB,
+# so a lost/empty database can never silently produce a new TA identity.
+# ---------------------------------------------------------------------------
+lighthouse_kms: "db"
+lighthouse_bootstrap: false
+
+# Optional safety net: the TA's published key IDs. When set, every deploy
+# asserts that the live Entity Configuration publishes exactly these kids.
+lighthouse_expected_kids: []
+
+# ---------------------------------------------------------------------------
+# Logging
+# ---------------------------------------------------------------------------
+lighthouse_log_level: "info"
+docker_log_max_size: "50m"
+docker_log_max_file: "5"
+
+# Host logs: logrotate installed (Debian defaults: syslog weekly x4, btmp
+# monthly, ...), systemd journal capped, UFW packet logging (if UFW is
+# present) switched off — blocked scans are noise, the rules stay unchanged.
+host_journald_max_use: "500M"
+host_ufw_logging: "off"
+
+# ---------------------------------------------------------------------------
+# Federation endpoints — seeded into the DB with `lhmigrate config2db`.
+# Since Lighthouse 0.22 these are NOT read from config.yaml anymore.
+# Ansible owns this configuration: when the rendered seed file changes, the DB
+# rows are overwritten (--force) and manual Admin API edits are replaced.
+# ---------------------------------------------------------------------------
+lighthouse_endpoint_paths:
+  fetch: "/fetch"
+  list: "/list"
+  resolve: "/resolve"
+  enroll_request: "/enroll-request"
+  enroll: "/enroll"
+lighthouse_resolve_allowed_trust_anchors:
+  - "{{ lighthouse_entity_id }}"
+lighthouse_resolve_grace_period: "1h"
+lighthouse_resolve_time_elapsed_grace_factor: 0.75
+
+# ---------------------------------------------------------------------------
+# Statistics
+# ---------------------------------------------------------------------------
+lighthouse_stats_enabled: true
+lighthouse_stats_capture_client_ip: true
+lighthouse_stats_retention_detailed_days: 90
+lighthouse_stats_retention_aggregated_days: 365
+
+# ---------------------------------------------------------------------------
+# Admin API (port 7673, loopback only)
+# Password: vault_admin_password (Vault). The first user is created
+# automatically on a fresh database when lighthouse_manage_admin_user is true.
+# ---------------------------------------------------------------------------
+lighthouse_admin_user: "admin"
+lighthouse_manage_admin_user: true
+
+# ---------------------------------------------------------------------------
+# Post-deploy checks
+# Entities that must resolve (HTTP 200) through this TA after every deploy.
+# ---------------------------------------------------------------------------
+lighthouse_expected_resolvable: []

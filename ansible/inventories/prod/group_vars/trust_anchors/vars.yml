@@ -1,0 +1,13 @@
+---
+# PROD environment — only values that differ from roles/lighthouse/defaults.
+# Secrets: vault.yml next to this file (gitignored, Ansible Vault encrypted).
+
+lighthouse_entity_id: "https://CHANGE-ME.example.org"
+
+# First deploy of the brand-new prod TA: run once with
+#   -e lighthouse_bootstrap=true
+# then record the generated key IDs here so every later deploy asserts them.
+lighthouse_expected_kids: []
+
+# Enrolled prod AAIs that must resolve after every deploy.
+lighthouse_expected_resolvable: []

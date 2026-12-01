@@ -1,11 +1,24 @@
 ---
-# roles/lighthouse/handlers/main.yml
-# Handlers are triggered by notify directives in tasks.
-# They run once at the end of the play, even if notified multiple times.
+# Only the affected container is restarted; PostgreSQL is never restarted by
+# a config change. Image / compose / .env changes are applied by the
+# "Converge the Compose stack" task (compose recreates changed services).
 
-- name: Restart lighthouse stack
+- name: Restart lighthouse
   community.docker.docker_compose_v2:
     project_src: "{{ deploy_dir }}"
-    state: present
-    recreate: always
+    services: [lighthouse]
+    state: restarted
+  become: true
+
+- name: Restart caddy
+  community.docker.docker_compose_v2:
+    project_src: "{{ deploy_dir }}"
+    services: [caddy]
+    state: restarted
+  become: true
+
+- name: Restart journald
+  ansible.builtin.systemd:
+    name: systemd-journald
+    state: restarted
   become: true

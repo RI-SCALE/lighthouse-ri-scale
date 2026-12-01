@@ -1,311 +1,180 @@
 # Lighthouse Admin API Runbook
 
-> **Lighthouse version:** 0.20.x  
-> **Admin API base URL (via SSH tunnel):** `http://localhost:7673/api/v1/admin`  
-> **Interactive docs (Swagger UI):** `http://localhost:7673/api/v1/admin/docs`
+> **Lighthouse version:** 0.24.x
+> **Base URL (via SSH tunnel):** `http://localhost:7673/api/v1/admin`
+> **Swagger UI:** `http://localhost:7673/api/v1/admin/docs`
 
-The Admin API is the primary management interface for Lighthouse 0.20.x — it
-replaces the old `lhcli` CLI tool for day-to-day operations (users, metadata,
-lifetimes, key management, removal).
+The Admin API manages everything in the database: users, subordinates and
+their keys, Entity Configuration metadata, lifetimes, signing settings,
+statistics. Deployment, verification and troubleshooting: [setup.md](setup.md).
 
-> **Enrollment note:** the Admin API does *not* fetch a subordinate's keys
-> automatically — see §5. To enroll a live entity by auto-fetching its keys,
-> the `/enroll` endpoint (§9) remains the simplest path.
+> **Owned by Ansible — do not edit via the API:** federation endpoints
+> (`/federation-endpoints`) and trust anchors (`/trust-anchors`). Change the
+> role variables (`lighthouse_endpoint_paths`, `lighthouse_resolve_*`) and
+> redeploy; manual changes are overwritten.
+
+> **0.24 semantics:** `PUT` is a **full replacement** (omitted optional fields
+> are reset). Use `PATCH` for partial updates.
+
+## Contents
+
+1. [Access — SSH tunnel](#1-access--ssh-tunnel)
+2. [Swagger UI](#2-swagger-ui)
+3. [Credentials and users](#3-credentials-and-users)
+4. [Subordinates](#4-subordinates)
+5. [Enrolling a subordinate](#5-enrolling-a-subordinate)
+6. [Entity Configuration and lifetimes](#6-entity-configuration-and-lifetimes)
 
 ---
 
-## 1. Access — SSH Tunnel
+## 1. Access — SSH tunnel
 
-Port 7673 is bound to the VM's loopback interface only and is additionally
-blocked by Caddy on port 443 as defense-in-depth. The only way to reach it
-is through an SSH tunnel.
-
-**Open the tunnel** (keep this terminal open for the entire session):
+Port 7673 is bound to the VM's loopback interface and additionally blocked by
+Caddy on 443. Open a tunnel and keep it open for the session:
 
 ```bash
-ssh -L 7673:localhost:7673 -i ~/.ssh/trust_anchor_ed25519 \
-    user.name@trust-anchor.dep.dev.rciam.grnet.gr
+ssh -L 7673:localhost:7673 YOUR_USER@trust-anchor.dep.dev.rciam.grnet.gr
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:7673/api/v1/admin/docs   # 200
 ```
 
-With an `~/.ssh/config` entry this shortens to:
+With an `~/.ssh/config` entry:
 
 ```
 Host trust-anchor
     HostName trust-anchor.dep.dev.rciam.grnet.gr
-    User user.name
-    IdentityFile ~/.ssh/trust_anchor_key
+    User YOUR_USER
+    IdentityFile ~/.ssh/trust_anchor_ed25519
 ```
 
-```bash
-ssh -L 7673:localhost:7673 trust-anchor
-```
-
-Verify the tunnel is working:
-
-```bash
-curl -s -o /dev/null -w '%{http_code}' http://localhost:7673/api/v1/admin/docs
-# Expected: 200
-```
-
----
+this shortens to `ssh -L 7673:localhost:7673 trust-anchor`.
 
 ## 2. Swagger UI
 
-With the tunnel open, browse to:
+With the tunnel open, browse to <http://localhost:7673/api/v1/admin/docs>,
+click **Authorize** (top right), enter the admin credentials, and explore or
+call any endpoint interactively. It is the authoritative list of endpoints and
+request bodies for the running version.
 
-```
-http://localhost:7673/api/v1/admin/docs
-```
+## 3. Credentials and users
 
-Click **Authorize** in the top-right corner, enter your username and password,
-and explore or test any endpoint interactively.
-
----
-
-## 3. First-Time Setup — Create the Admin User
-
-No authentication is required to create the **very first** user.  After the
-first user is created, every subsequent API call requires HTTP Basic Auth.
+The admin user (`admin`) and its password are managed by Ansible
+(`vault_admin_password`): created on a fresh database, verified on every
+deploy.
 
 ```bash
-curl -s -X POST http://localhost:7673/api/v1/admin/users \
-  -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"YOUR_STRONG_PASSWORD"}'
-# Expected: 201 Created
+CREDS="admin:$(ansible-vault view ansible/inventories/dev/group_vars/trust_anchors/vault.yml \
+  | sed -n 's/^vault_admin_password: "\(.*\)"$/\1/p')"
+A=http://localhost:7673/api/v1/admin
+
+curl -s -u "$CREDS" $A/users | python3 -m json.tool                       # list
+curl -s -u "$CREDS" -X POST $A/users -H 'Content-Type: application/json' \
+  -d '{"username":"admin2","password":"another-strong-password"}'          # create
+curl -s -u "$CREDS" -X PUT $A/users/admin2 -H 'Content-Type: application/json' \
+  -d '{"password":"new-strong-password"}'                                   # change password
+curl -s -u "$CREDS" -X DELETE $A/users/admin2                              # delete
 ```
 
-> Store the password in a secrets manager (Bitwarden, 1Password, etc.) —
-> the Admin API password is never stored in the repository or Ansible Vault.
+Changing the password of `admin` itself: update `vault_admin_password` in
+the vault at the same time, otherwise the next deploy fails its credential
+check.
 
----
+## 4. Subordinates
 
-## 4. Users
-
-All calls require Basic Auth after the first user is created.
+Paths use the numeric subordinate **`id`** from the list.
 
 ```bash
-CREDS="admin:YOUR_ADMIN_PASSWORD"
+curl -s -u "$CREDS" $A/subordinates | python3 -m json.tool      # id, entity_id, status
+curl -s -u "$CREDS" $A/subordinates/1                           # one subordinate
+curl -s -u "$CREDS" $A/subordinates/1/jwks                      # its stored keys
+curl -s -u "$CREDS" $A/subordinates/1/statement                 # the statement the TA signs
 
-# List users
-curl -s -u "$CREDS" http://localhost:7673/api/v1/admin/users | python3 -m json.tool
-
-# Create another admin user
-curl -s -u "$CREDS" -X POST http://localhost:7673/api/v1/admin/users \
-  -H 'Content-Type: application/json' \
-  -d '{"username":"admin2","password":"another-strong-password"}'
-
-# Change a user's password
-curl -s -u "$CREDS" -X PUT http://localhost:7673/api/v1/admin/users/admin \
-  -H 'Content-Type: application/json' \
-  -d '{"password":"new-strong-password"}'
-
-# Delete a user
-curl -s -u "$CREDS" -X DELETE http://localhost:7673/api/v1/admin/users/admin2
+curl -s -u "$CREDS" -X PATCH $A/subordinates/1 -H 'Content-Type: application/json' \
+  -d '{"status":"active"}'                                      # partial update
+curl -s -u "$CREDS" -X DELETE $A/subordinates/1                 # remove
 ```
 
----
+### Subordinate key rotation
 
-## 5. Subordinate Entities
-
-### List
+If a subordinate rotated its federation keys, `/resolve` fails with
+`invalid_trust_chain` because the TA still vouches for the old keys. After
+confirming the rotation with the entity's operators, replace the stored JWKS
+with the keys from its current Entity Configuration:
 
 ```bash
-curl -s -u "$CREDS" \
-  http://localhost:7673/api/v1/admin/subordinates | python3 -m json.tool
+E=https://aai-dev.egi.eu/auth/realms/egi; ID=1
+JWKS=$(curl -s "$E/.well-known/openid-federation" | python3 -c 'import sys,json,base64
+t=sys.stdin.read().split(".")[1]; p=json.loads(base64.urlsafe_b64decode(t+"="*(-len(t)%4)))
+assert p["iss"]==p["sub"]; print(json.dumps({"keys":p["jwks"]["keys"]}))')
+curl -s -u "$CREDS" -X PUT $A/subordinates/$ID/jwks -H 'Content-Type: application/json' --data "$JWKS"
 ```
 
-### Enroll a new subordinate
-
-> **Important:** the Admin API does **not** fetch the subordinate's keys for
-> you. The request field is `entity_id`, and the default `status` is `active`,
-> which **requires a `jwks` in the body**. If you POST only an `entity_id` you
-> will get `{"error":"invalid_request","error_description":"status cannot be
-> active without keys"}`. To enroll by automatically fetching the entity's keys
-> from its `/.well-known/openid-federation`, use the `/enroll` endpoint instead
-> (§9) — that is the only path that auto-fetches, and the recommended way to
-> enroll a live entity.
-
-To enroll through the Admin API you must supply the JWKS inline:
+To make future rotations automatic, enable periodic refreshing (works when
+the new Entity Configuration is signed with a key the TA still has):
 
 ```bash
-curl -s -u "$CREDS" \
-  -X POST http://localhost:7673/api/v1/admin/subordinates \
-  -H 'Content-Type: application/json' \
-  -d '{
-        "entity_id": "https://some-idp.example.org",
-        "jwks": { "keys": [ { "kty": "RSA", "kid": "...", "n": "...", "e": "AQAB", "use": "sig" } ] }
-      }'
-# Expected: 201 Created
+curl -s -u "$CREDS" -X PATCH $A/subordinates/1 -H 'Content-Type: application/json' \
+  -d '{"enable_jwks_update": true, "jwks_poll_interval": 3600}'
 ```
 
-`status` accepts `active`, `blocked`, `pending`, or `inactive` (default
-`active`).
+## 5. Enrolling a subordinate
 
-**Common error responses:**
+| Method | Interface | Fetches the entity's keys? | Use for |
+|---|---|---|---|
+| **`/enroll`** | `GET /enroll?sub=…`, port 7672 (tunnel) | **Yes** — fetches and verifies the Entity Configuration | Enrolling a live entity (recommended) |
+| **`/enroll-request`** | `GET /enroll-request?sub=…`, public | Yes | Self-service; stays `pending` until approved |
+| **Admin API** | `POST $A/subordinates` | **No** — you supply `jwks` | When the entity cannot be fetched |
 
-| HTTP | Meaning |
-|------|---------|
-| `400` | Invalid request — e.g. `status cannot be active without keys` (you set/defaulted status to `active` but supplied no `jwks`), or an invalid status value |
-| `409` | Already enrolled — `POST` is **not** idempotent. To update a record, use the `jwks` / `status` endpoints or `PUT /subordinates/{id}` (see Re-enroll below) |
+### `/enroll` (recommended)
 
-### Inspect one subordinate
-
-```bash
-# URL-encode the entity identifier
-curl -s -u "$CREDS" \
-  "http://localhost:7673/api/v1/admin/subordinates/https%3A%2F%2Fsome-idp.example.org" \
-  | python3 -m json.tool
-```
-
-### Re-enroll (after subordinate key rotation)
-
-`POST` is **not** idempotent — re-posting an existing `entity_id` returns
-`409 Conflict`. To update a subordinate's keys after they rotate, replace the
-stored JWKS directly (URL-encode the `entity_id` in the path):
+Blocked by Caddy on 443; no authentication — access is the SSH tunnel to the
+main port:
 
 ```bash
-curl -s -u "$CREDS" \
-  -X PUT "http://localhost:7673/api/v1/admin/subordinates/https%3A%2F%2Fsome-idp.example.org/jwks" \
-  -H 'Content-Type: application/json' \
-  -d '{"keys":[ { "kty":"RSA", "kid":"...", "n":"...", "e":"AQAB", "use":"sig" } ]}'
-```
-
-Alternatively, to re-fetch keys automatically from the entity, remove the
-subordinate (below) and re-add it via `/enroll` (§9).
-
-### Remove a subordinate
-
-```bash
-# URL-encode the entity identifier in the path
-curl -s -u "$CREDS" -X DELETE \
-  "http://localhost:7673/api/v1/admin/subordinates/https%3A%2F%2Fsome-idp.example.org"
-# Expected: 204 No Content
-```
-
----
-
-## 6. Entity Configuration
-
-The Entity Configuration is the signed JWT served at
-`/.well-known/openid-federation`.  Its metadata, lifetime, and signing
-parameters are managed through the Admin API.
-
-### View current configuration
-
-```bash
-curl -s -u "$CREDS" \
-  http://localhost:7673/api/v1/admin/entity-configuration | python3 -m json.tool
-```
-
-### Update federation_entity metadata
-
-```bash
-curl -s -u "$CREDS" \
-  -X PUT http://localhost:7673/api/v1/admin/entity-configuration/metadata/federation_entity \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "organization_name": "GRNET – Greek Research and Technology Network",
-    "display_name":      "RI Federation Trust Anchor",
-    "contacts":          ["aai-support@grnet.gr"],
-    "homepage_uri":      "https://aai.grnet.gr"
-  }'
-```
-
-### Set entity configuration lifetime
-
-How long the signed Entity Configuration JWT is valid before clients must
-re-fetch it:
-
-```bash
-curl -s -u "$CREDS" \
-  -X PUT http://localhost:7673/api/v1/admin/entity-configuration/lifetime \
-  -H 'Content-Type: application/json' \
-  -d '"1d"'
-```
-
-### Set subordinate statement lifetime
-
-How long the Trust Anchor's signed statements about subordinates are valid:
-
-```bash
-curl -s -u "$CREDS" \
-  -X PUT http://localhost:7673/api/v1/admin/statement-lifetime \
-  -H 'Content-Type: application/json' \
-  -d '"7d"'
-```
-
----
-
-## 7. Verify the Trust Anchor (public endpoints, no tunnel)
-
-These endpoints are served by Caddy on port 443 and are publicly accessible:
-
-```bash
-BASE="https://trust-anchor.dep.dev.rciam.grnet.gr"
-
-# Signed Entity Configuration JWT
-curl -s "${BASE}/.well-known/openid-federation" | head -c 200
-
-# List enrolled subordinate entity identifiers
-curl -s "${BASE}/list"
-
-# Fetch a signed statement for a specific subordinate
-curl -s "${BASE}/fetch?sub=https://some-idp.example.org"
-
-# Resolve full trust chain end-to-end
-curl -s "${BASE}/resolve?sub=https://some-idp.example.org&trust_anchor=${BASE}"
-```
-
-The `/resolve` call is the definitive end-to-end test — `200 OK` with a JWT
-means the full chain from the subordinate to the Trust Anchor is valid.
-
----
-
-## 8. Decode the Entity Configuration JWT
-
-```bash
-curl -s https://trust-anchor.dep.dev.rciam.grnet.gr/.well-known/openid-federation \
-  | python3 -c "
-import sys, json, base64
-t = sys.stdin.read().strip()
-p = t.split('.')[1]; p += '=' * (-len(p) % 4)
-print(json.dumps(json.loads(base64.urlsafe_b64decode(p)), indent=2))
-"
-```
-
-Expected top-level fields: `iss`, `sub` (both = entity_id), `jwks`,
-`metadata.federation_entity.*` with all endpoint URLs.
-
----
-
-## 9. Enrollment endpoint (`/enroll`)
-
-> **Recommended for enrolling a live entity.** Unlike the Admin API, `/enroll`
-> fetches and verifies the subordinate's keys for you. Use the Admin API (§5)
-> for everything else — removal, metadata, lifetimes, key updates.
-
-`/enroll` is a simple HTTP GET endpoint that fetches the subordinate's Entity
-Configuration from its `/.well-known/openid-federation`, verifies it, extracts
-the JWKS, and enrolls it in a single call.  It is blocked by Caddy on port 443
-(HTTP 403) and is reachable only via an SSH tunnel to the **main server port
-7672**.
-
-```bash
-# Open a tunnel to the main server port (separate from the Admin API tunnel)
 ssh -L 7672:localhost:7672 trust-anchor
-
-# Enroll in a second terminal
-curl -i "http://localhost:7672/enroll?sub=https://some-idp.example.org"
-# Expected: 201 Created
+curl -i "http://localhost:7672/enroll?sub=https://some-idp.example.org"   # 201 Created
 ```
 
-**When to use `/enroll` vs the Admin API:**
+### Approve an `/enroll-request`
 
-| | Admin API (7673) | `/enroll` (7672) |
-|---|---|---|
-| Authentication | HTTP Basic Auth | None (admin access = open tunnel) |
-| Enroll | `POST /api/v1/admin/subordinates` (you must supply `jwks`) | `GET /enroll?sub=...` (auto-fetches keys) |
-| Auto-fetches keys | No | Yes |
-| Remove | `DELETE /api/v1/admin/subordinates/{id}` | Not available |
-| Metadata / key mgmt | Full CRUD | Not available |
-| Recommended for | Removal, metadata, lifetimes, key updates | Enrolling a live entity |
+```bash
+curl -s -u "$CREDS" $A/subordinates | python3 -m json.tool     # find the pending id
+curl -s -u "$CREDS" -X PATCH $A/subordinates/<id> -H 'Content-Type: application/json' \
+  -d '{"status":"active"}'
+```
+
+### Admin API
+
+The default status `active` requires keys (`status cannot be active without
+keys` otherwise); `POST` is not idempotent (`409` if it exists):
+
+```bash
+curl -s -u "$CREDS" -X POST $A/subordinates -H 'Content-Type: application/json' \
+  -d '{"entity_id":"https://some-idp.example.org","jwks":{"keys":[ ... ]}}'
+```
+
+After enrolling, add the entity to `lighthouse_expected_resolvable` in the
+environment's `vars.yml` so every deploy checks it resolves.
+
+## 6. Entity Configuration and lifetimes
+
+```bash
+# federation_entity metadata (organization_name, contacts, …)
+curl -s -u "$CREDS" $A/entity-configuration/metadata/federation_entity
+curl -s -u "$CREDS" -X PUT $A/entity-configuration/metadata/federation_entity \
+  -H 'Content-Type: application/json' \
+  -d '{"organization_name":"GRNET – Greek Research and Technology Network","contacts":["aai-support@grnet.gr"]}'
+
+# Lifetimes (seconds or duration strings)
+curl -s -u "$CREDS" $A/entity-configuration/lifetime          # Entity Configuration JWT
+curl -s -u "$CREDS" -X PUT $A/entity-configuration/lifetime -H 'Content-Type: application/json' -d '"24h"'
+curl -s -u "$CREDS" $A/subordinates/lifetime                  # subordinate statements
+curl -s -u "$CREDS" -X PUT $A/subordinates/lifetime -H 'Content-Type: application/json' -d '"7d"'
+
+# Signing / keys (read-only checks)
+curl -s -u "$CREDS" $A/kms
+curl -s -u "$CREDS" $A/kms/rotation
+curl -s -u "$CREDS" $A/entity-configuration/jwks
+```
+
+Automatic TA key rotation is **off** — see
+[setup.md §6](setup.md#6-key-rotation) before changing anything under `/kms`.
