@@ -16,3 +16,9 @@
     services: [caddy]
     state: restarted
   become: true
+
+- name: Restart journald
+  ansible.builtin.systemd:
+    name: systemd-journald
+    state: restarted
+  become: true

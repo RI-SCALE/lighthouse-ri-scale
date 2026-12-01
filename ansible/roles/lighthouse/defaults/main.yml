@@ -55,6 +55,12 @@ lighthouse_log_level: "info"
 docker_log_max_size: "50m"
 docker_log_max_file: "5"
 
+# Host logs: logrotate installed (Debian defaults: syslog weekly x4, btmp
+# monthly, ...), systemd journal capped, UFW packet logging (if UFW is
+# present) switched off — blocked scans are noise, the rules stay unchanged.
+host_journald_max_use: "500M"
+host_ufw_logging: "off"
+
 # ---------------------------------------------------------------------------
 # Federation endpoints — seeded into the DB with `lhmigrate config2db`.
 # Since Lighthouse 0.22 these are NOT read from config.yaml anymore.

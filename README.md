@@ -101,7 +101,8 @@ ansible-playbook -i ansible/inventories/<env>/hosts.ini ansible/deploy.yml \
   -u YOUR_SSH_USER --vault-password-file ~/.vault_pass
 ```
 
-What a run does: installs Docker, renders the files, starts PostgreSQL,
+What a run does: installs Docker and bounds host logs (logrotate, journal
+cap, UFW logging off), renders the files, starts PostgreSQL,
 runs the **key guard**, seeds endpoints/trust anchors, converges the stack,
 verifies the Admin API credentials and finally checks the public Entity
 Configuration (iss/sub, expected key IDs), `/list` and `/resolve` for every

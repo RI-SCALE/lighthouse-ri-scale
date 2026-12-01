@@ -32,6 +32,9 @@ Internet :443 ─► Caddy (ta-caddy) ─► Lighthouse (ta-lighthouse) :7672 �
   lifetimes, admin users, statistics **and the TA private keys** (`kms: db`).
 - `config.yaml` holds only process settings and is rendered by Ansible.
 - Every container's log is rotated (50 MB × 5).
+- Host logs are bounded by the role: `logrotate` installed, systemd journal
+  capped (`host_journald_max_use`, 500M), UFW packet logging off
+  (`host_ufw_logging`).
 
 ## 2. Deployment
 
@@ -126,12 +129,14 @@ migration notes, deploy to dev, then prod.
 | Database (incl. TA keys) | `docker exec ta-postgres pg_dump -U lighthouse -d lighthouse -Fc > lighthouse-$(date +%F).pgdump` — store encrypted off-host | Daily + before every change |
 | `/opt/lighthouse-ta` (`.env`, Caddy data) | tar | After changes |
 
-**Disk:** container logs are capped, but keep an eye on `/var/log` (syslog,
-journal, `ufw.log`) — `df -h /`.
+**Disk:** container logs, `/var/log` (logrotate, weekly × 4) and the journal
+(500M) are bounded by the role. Still monitor `df -h /`.
 
 ## 8. Hardening checklist
 
-- [ ] SSH: key-only authentication; consider fail2ban / source-IP restriction
+- [ ] SSH: key-only authentication (`PasswordAuthentication no`). Brute-force
+      attempts are constant (dev: ~1–1.5k/day) but cannot succeed with
+      key-only auth; fail2ban is deliberately not used
 - [ ] Firewall: only 22, 80, 443 inbound
 - [ ] Docker daemon not exposed over TCP
 - [ ] Ports 7672 / 7673 bound to `127.0.0.1` (default)
@@ -155,8 +160,9 @@ Lighthouse is down. `docker compose ps` and `docker compose logs --tail 50 light
 
 Incident 2026-11 (dev): unrotated debug logs (21 GB) filled the disk,
 PostgreSQL crash-looped, Lighthouse restarted 37k times; the TA was down
-~2.5 weeks unnoticed. Fixed by log rotation, `info` logging and is the reason
-for the disk monitoring item above.
+~2.5 weeks unnoticed. `logrotate` was not installed either (`/var/log` had
+grown to 3.9 GB). Fixed by Docker log rotation, `info` logging, logrotate +
+journal cap in the role, and is the reason for the disk monitoring item above.
 
 ### `/resolve` returns 404 `invalid_trust_chain` for one entity
 
