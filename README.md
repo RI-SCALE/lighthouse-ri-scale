@@ -10,8 +10,6 @@ by exactly the same code.
 | dev | `https://trust-anchor.dep.dev.rciam.grnet.gr` |
 | prod | _to be defined_ (`ansible/inventories/prod`) |
 
-> Upgrading an existing 0.20.x TA? See [MIGRATION-0.24.md](MIGRATION-0.24.md) (one-off).
-
 ---
 
 ## Stack
@@ -66,7 +64,6 @@ ansible/
     tasks/                           # host, files, stack (key guard + seed), admin_user, verify
     templates/                       # config.yaml, endpoints-seed.yaml, docker-compose.yml, Caddyfile, .env
     handlers/main.yml
-  migrate-0.24.yml, migrate-0.24/, rollback-0.24.yml   # ONE-OFF 0.20 → 0.24 migration
 ```
 
 Only environment-specific values belong in `inventories/<env>/`; everything
