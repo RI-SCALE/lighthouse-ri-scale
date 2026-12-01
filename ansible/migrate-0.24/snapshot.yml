@@ -1,0 +1,101 @@
+---
+# ONE-OFF (0.20.x -> 0.24 migration). Remove together with migrate-0.24.yml.
+#
+# Captures a comparable snapshot of the running Trust Anchor into the fact
+# `snapshot`. Used before (baseline) and after the migration (post), and by
+# the rollback. Read-only.
+
+- name: "Snapshot | running Lighthouse image"
+  ansible.builtin.command: docker inspect -f '{{ "{{" }}.Config.Image{{ "}}" }}' ta-lighthouse
+  register: _snap_image
+  changed_when: false
+  become: true
+
+- name: "Snapshot | public Entity Configuration"
+  ansible.builtin.uri:
+    url: "{{ lighthouse_entity_id }}/.well-known/openid-federation"
+    return_content: true
+    status_code: 200
+  register: _snap_ec
+  retries: 12
+  delay: 5
+  until: _snap_ec.status == 200
+
+- name: "Snapshot | /list"
+  ansible.builtin.uri:
+    url: "{{ lighthouse_entity_id }}/list"
+    return_content: true
+    status_code: 200
+  register: _snap_list
+
+- name: "Snapshot | Admin API subordinates"
+  ansible.builtin.uri:
+    url: http://127.0.0.1:7673/api/v1/admin/subordinates
+    url_username: "{{ lighthouse_admin_user | default('admin') }}"
+    url_password: "{{ vault_admin_password }}"
+    force_basic_auth: true
+    return_content: true
+    status_code: 200
+  register: _snap_subs
+  retries: 12
+  delay: 5
+  until: _snap_subs.status == 200
+  no_log: true
+
+- name: "Snapshot | stored JWKS per subordinate"
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:7673/api/v1/admin/subordinates/{{ item.id }}/jwks"
+    url_username: "{{ lighthouse_admin_user | default('admin') }}"
+    url_password: "{{ vault_admin_password }}"
+    force_basic_auth: true
+    return_content: true
+    status_code: [200, 404]
+  loop: "{{ _snap_subs.json }}"
+  loop_control:
+    label: "{{ item.entity_id }}"
+  register: _snap_jwks
+  no_log: true
+
+- name: "Snapshot | /resolve per listed entity"
+  ansible.builtin.uri:
+    url: >-
+      {{ lighthouse_entity_id }}/resolve?sub={{ item | urlencode }}&trust_anchor={{ lighthouse_entity_id | urlencode }}
+    status_code: [200, 400, 404, 500, 502, 503]
+    timeout: 60
+  loop: "{{ _snap_list.json }}"
+  register: _snap_resolve
+
+- name: "Snapshot | DB row counts (-1 = table absent)"
+  ansible.builtin.command:
+    argv: [docker, exec, ta-postgres, psql, -U, "{{ lighthouse_pg_user }}", -d, "{{ lighthouse_pg_db }}",
+           -Atc, "SELECT count(*) FROM {{ item }}"]
+  loop: [subordinates, jwks, public_keys_federation, private_keys_federation, users,
+         key_values, subordinate_entity_types, subordinate_events, federation_endpoints, trust_anchors]
+  register: _snap_counts
+  changed_when: false
+  failed_when: false
+  become: true
+
+- name: "Snapshot | assemble"
+  ansible.builtin.set_fact:
+    snapshot:
+      captured_at: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
+      image: "{{ _snap_image.stdout }}"
+      ec:
+        iss: "{{ _ec.iss }}"
+        sub: "{{ _ec.sub }}"
+        kids: "{{ _ec.jwks['keys'] | map(attribute='kid') | sort }}"
+        federation_entity: "{{ _ec.metadata.federation_entity | default({}) }}"
+      list: "{{ _snap_list.json | sort }}"
+      subordinates: "{{ _subs }}"
+      resolve: "{{ dict(_snap_resolve.results | map(attribute='item') | zip(_snap_resolve.results | map(attribute='status'))) }}"
+      db_counts: "{{ _counts }}"
+  vars:
+    _raw: "{{ _snap_ec.content.strip().split('.')[1] | replace('-', '+') | replace('_', '/') }}"
+    _ec: "{{ (_raw + '=' * ((4 - (_raw | length) % 4) % 4)) | b64decode | from_json }}"
+    _counts: >-
+      {% set d = {} %}{% for r in _snap_counts.results %}{% set _ = d.update({r.item: (r.stdout | int) if r.rc == 0 else -1}) %}{% endfor %}{{ d }}
+    _subs: >-
+      {% set out = [] %}{% for r in _snap_jwks.results %}{% set _ = out.append({
+        'id': r.item.id, 'entity_id': r.item.entity_id, 'status': r.item.status,
+        'jwks_kids': ((r.json | default({})).get('keys') or []) | map(attribute='kid') | sort }) %}{% endfor %}{{ out | sort(attribute='entity_id') }}

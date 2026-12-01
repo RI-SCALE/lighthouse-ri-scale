@@ -1,0 +1,24 @@
+# ---------------------------------------------------------------------------
+# ansible/inventories/vault.yml.example
+#
+# STRUCTURE of the per-environment Ansible Vault file. For each environment:
+#
+#   cp ansible/inventories/vault.yml.example \
+#      ansible/inventories/<env>/group_vars/trust_anchors/vault.yml
+#   # fill in real values, then:
+#   ansible-vault encrypt ansible/inventories/<env>/group_vars/trust_anchors/vault.yml
+#
+# vault.yml is git-ignored and must NEVER be committed.
+# Edit: ansible-vault edit ansible/inventories/<env>/group_vars/trust_anchors/vault.yml
+#
+# Generate strong values with:
+#   python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+# ---------------------------------------------------------------------------
+
+# PostgreSQL password for the Lighthouse database (POSTGRES_PASSWORD / DSN).
+vault_postgres_password: "CHANGE_ME_strong_random_password"
+
+# Lighthouse Admin API password for user `lighthouse_admin_user` (default: admin).
+# On a fresh database the role creates this user; on an existing one it
+# verifies the password is accepted.
+vault_admin_password: "CHANGE_ME_strong_random_password"

@@ -1,0 +1,17 @@
+---
+# DEV environment — only values that differ from roles/lighthouse/defaults.
+# Secrets: vault.yml next to this file (gitignored, Ansible Vault encrypted).
+
+lighthouse_entity_id: "https://trust-anchor.dep.dev.rciam.grnet.gr"
+
+# The dev TA's key IDs (as distributed to the AAIs). Every deploy asserts the
+# live Entity Configuration still publishes exactly these.
+lighthouse_expected_kids:
+  - "AJdopI7KjVxUAk_9jl-wCGi3aWJ45ipkBh1g0UDrh5w"
+  - "gMOhbXPeXBN86lCGmyMokw64LHVHgspGv_cw-QfWpQ8"
+
+# Enrolled dev AAIs that must resolve after every deploy.
+lighthouse_expected_resolvable:
+  - "https://aai-dev.egi.eu/auth/realms/egi"
+  - "https://aai-dev.egi.eu/auth/realms/id"
+  - "https://iam-riscale.cloud.cnaf.infn.it/"

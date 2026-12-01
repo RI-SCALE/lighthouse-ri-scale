@@ -1,0 +1,28 @@
+# {{ ansible_managed }}
+#
+# SEED FILE — not read by the running Lighthouse.
+# Consumed by `lhmigrate config2db --only=trust_anchors,endpoints`, which writes
+# these federation endpoints and trust anchors into the database (0.22+).
+# It uses the legacy (pre-0.22) config format on purpose: that is the input
+# format config2db understands.
+
+entity_id: "{{ lighthouse_entity_id }}"
+
+endpoints:
+  fetch:
+    path: "{{ lighthouse_endpoint_paths.fetch }}"
+  list:
+    path: "{{ lighthouse_endpoint_paths.list }}"
+  resolve:
+    path: "{{ lighthouse_endpoint_paths.resolve }}"
+    allowed_trust_anchors:
+{% for ta in lighthouse_resolve_allowed_trust_anchors %}
+      - "{{ ta }}"
+{% endfor %}
+    grace_period: "{{ lighthouse_resolve_grace_period }}"
+    time_elapsed_grace_factor: {{ lighthouse_resolve_time_elapsed_grace_factor }}
+  enroll_request:
+    path: "{{ lighthouse_endpoint_paths.enroll_request }}"
+  enroll:
+    # Blocked by Caddy on :443 — reachable only via SSH tunnel to :7672.
+    path: "{{ lighthouse_endpoint_paths.enroll }}"

@@ -2,8 +2,15 @@
 
 Ansible-based deployment of a [Lighthouse](https://github.com/go-oidfed/lighthouse)
 **OpenID Federation Trust Anchor** for the RI / e-Infra AAI federation.
+One role, one playbook, per-environment inventories — dev and prod are deployed
+by exactly the same code.
 
-> **Live instance:** `https://trust-anchor.dep.dev.rciam.grnet.gr`
+| Environment | Entity ID |
+|---|---|
+| dev | `https://trust-anchor.dep.dev.rciam.grnet.gr` |
+| prod | _to be defined_ (`ansible/inventories/prod`) |
+
+> Upgrading an existing 0.20.x TA? See [MIGRATION-0.24.md](MIGRATION-0.24.md) (one-off).
 
 ---
 
@@ -11,11 +18,11 @@ Ansible-based deployment of a [Lighthouse](https://github.com/go-oidfed/lighthou
 
 | Component | Version | Role |
 |---|---|---|
-| [Lighthouse](https://github.com/go-oidfed/lighthouse) | `v0.20.3` (pinned) | OpenID Federation engine — Trust Anchor, statement signer, resolver |
-| [PostgreSQL](https://www.postgresql.org/) | `16-alpine` | Primary storage (entities, signing keys, statistics) |
+| [Lighthouse](https://github.com/go-oidfed/lighthouse) | `0.24.0` (pinned) | OpenID Federation engine — Trust Anchor, statement signer, resolver |
+| [PostgreSQL](https://www.postgresql.org/) | `16-alpine` | All state: subordinates, endpoints, trust anchors, **TA signing keys** (`kms: db`), statistics |
 | [Caddy](https://caddyserver.com/) | `2-alpine` | TLS termination, automatic Let's Encrypt, reverse proxy |
-| Docker Compose | — | Container orchestration |
-| Ansible | ≥ 2.15 | Automated, idempotent deployment |
+| Docker Compose | plugin | Container orchestration (logs rotated 50 MB × 5) |
+| Ansible | core ≥ 2.15 | Automated, idempotent deployment |
 
 ---
 
@@ -25,21 +32,19 @@ Ansible-based deployment of a [Lighthouse](https://github.com/go-oidfed/lighthou
 Internet  :443
     │
     ▼
-  Caddy  (TLS, Let's Encrypt, rate limiting)
-    │  :7672 (Lighthouse main — federation API)
+  Caddy  (TLS, Let's Encrypt)          /enroll, /api/v1/admin/*  → 403
+    │  :7672
     ▼
-  Lighthouse v0.20.3
-    │  :5432 (internal)
-    ▼
-  PostgreSQL 16
-
-  Admin API on 127.0.0.1:7673  ← SSH tunnel only, never exposed publicly
-  /enroll                       ← blocked by Caddy (403)
-  /api/v1/admin/*               ← blocked by Caddy (403, defense-in-depth)
+  Lighthouse 0.24.0  ──────────────►  PostgreSQL 16
+    127.0.0.1:7673 Admin API            subordinates, endpoints, trust anchors,
+    (SSH tunnel only)                   TA private + public keys, stats
 ```
 
-Signing keys are stored on the host filesystem (`/opt/lighthouse-ta/lighthouse/data/signing`)
-and inside PostgreSQL (`pk_backend: db`). Caddy obtains and renews TLS certificates automatically.
+Since Lighthouse 0.22 almost all configuration lives **in the database**.
+`config.yaml` only holds process settings (entity ID, ports, logging, KMS,
+storage driver). Federation endpoints and trust anchors are seeded into the DB
+by Ansible from `endpoints-seed.yaml` (Ansible owns them); subordinates,
+metadata and lifetimes are managed with the [Admin API](ADMIN_API.md).
 
 ---
 
@@ -47,27 +52,25 @@ and inside PostgreSQL (`pk_backend: db`). Caddy obtains and renews TLS certifica
 
 ```
 ansible/
-  deploy.yml                 # main playbook
-  inventory.ini              # target host(s)
-  requirements.yml           # Ansible Galaxy dependencies
-  group_vars/
-    trust_anchors.yml        # deployment variables (entity_id, image, postgres config, etc.)
-    vault.yml                # Ansible Vault — secrets (gitignored, see vault.yml.example)
-    vault.yml.example        # template for vault.yml
+  deploy.yml                         # THE playbook (all environments)
+  requirements.yml                   # Ansible collections
+  inventories/
+    vault.yml.example                # structure of each environment's vault
+    dev/hosts.ini                    # dev host
+    dev/group_vars/trust_anchors/
+      vars.yml                       # dev-only values (entity_id, expected kids, AAIs to check)
+      vault.yml                      # Ansible Vault (gitignored)
+    prod/...                         # same structure for prod
   roles/lighthouse/
-    tasks/main.yml           # install Docker, create dirs, render config, (re)start stack
-    templates/
-      config.yaml.j2         # Lighthouse config template
-      docker-compose.yml.j2  # Compose template (postgres + lighthouse + caddy)
-      Caddyfile.j2           # Caddy config template
-      env.j2                 # .env template (credentials, mode 0600)
-caddy/
-  Caddyfile                  # static reference — rendered from Caddyfile.j2 on deploy
-lighthouse/
-  config.yaml                # static reference — rendered from config.yaml.j2 on deploy
-  data/                      # signing keys (gitignored, created on deploy)
-docker-compose.yml           # static reference — rendered from docker-compose.yml.j2 on deploy
+    defaults/main.yml                # shared defaults — single source of truth
+    tasks/                           # host, files, stack (key guard + seed), admin_user, verify
+    templates/                       # config.yaml, endpoints-seed.yaml, docker-compose.yml, Caddyfile, .env
+    handlers/main.yml
+  migrate-0.24.yml, migrate-0.24/, rollback-0.24.yml   # ONE-OFF 0.20 → 0.24 migration
 ```
+
+Only environment-specific values belong in `inventories/<env>/`; everything
+else is a role default, so dev and prod cannot drift apart.
 
 ---
 
@@ -75,123 +78,73 @@ docker-compose.yml           # static reference — rendered from docker-compose
 
 | Where | Requirement |
 |---|---|
-| Control node | Ansible ≥ 2.15 (`pip install ansible`) |
-| Control node | `community.docker` Ansible collection |
-| Control node | SSH key with `sudo` access to the target VM |
-| Target VM | Debian 12 x86_64, ports 22 / 80 / 443 open |
+| Control node | `ansible-core` ≥ 2.15 and `ansible-galaxy collection install -r ansible/requirements.yml` (with ansible-core 2.15/2.16 use `community.docker` 4.x) |
+| Control node | SSH key with `sudo` on the target VM (ssh-agent if passphrase-protected) |
+| Target VM | Debian 12 x86_64, ports 22 / 80 / 443 open, DNS pointing to it |
 
-> Docker is installed automatically by the playbook — no manual prep on the VM needed.
+Docker is installed by the playbook.
 
 ---
 
 ## Deploy
 
-### 1. Configure Ansible Vault (first time only)
+```bash
+# 1. Vault (once per environment)
+cp ansible/inventories/vault.yml.example ansible/inventories/<env>/group_vars/trust_anchors/vault.yml
+#    set vault_postgres_password and vault_admin_password, then:
+ansible-vault encrypt ansible/inventories/<env>/group_vars/trust_anchors/vault.yml
 
-The database password is stored in an Ansible Vault file and is never written to
-any config file in plain text. It is injected into `.env` on the host (mode `0600`).
+# 2. Environment values: ansible/inventories/<env>/hosts.ini and group_vars/trust_anchors/vars.yml
+
+# 3. Deploy (idempotent — safe to re-run)
+ansible-playbook -i ansible/inventories/<env>/hosts.ini ansible/deploy.yml \
+  -u YOUR_SSH_USER --vault-password-file ~/.vault_pass
+```
+
+What a run does: installs Docker, renders the files, starts PostgreSQL,
+runs the **key guard**, seeds endpoints/trust anchors, converges the stack,
+verifies the Admin API credentials and finally checks the public Entity
+Configuration (iss/sub, expected key IDs), `/list` and `/resolve` for every
+entity in `lighthouse_expected_resolvable`.
+
+### Brand-new Trust Anchor (first deploy only)
 
 ```bash
-cp ansible/group_vars/vault.yml.example ansible/group_vars/trust_anchors/vault.yml
-# Edit vault.yml — set vault_postgres_password to a strong random string:
-#   python3 -c "import secrets; print(secrets.token_urlsafe(32))"
-ansible-vault encrypt ansible/group_vars/trust_anchors/vault.yml
+ansible-playbook ... ansible/deploy.yml -e lighthouse_bootstrap=true
 ```
 
-### 2. Review deployment variables
+Lighthouse generates the TA keys in the DB and the role creates the first
+Admin API user from the vault. Afterwards record the published key IDs in
+`lighthouse_expected_kids` and **never pass `lighthouse_bootstrap` again**.
 
-Edit `ansible/group_vars/trust_anchors.yml` to confirm:
+### Key guard
 
-```yaml
-lighthouse_entity_id: "https://trust-anchor.dep.dev.rciam.grnet.gr"
-lighthouse_image: "oidfed/lighthouse:0.20.3"
-deploy_dir: "/opt/lighthouse-ta"
-```
-
-Edit `ansible/inventory.ini` with the VM's hostname or IP.
-
-### 3. Install Ansible dependencies
-
-```bash
-ansible-galaxy collection install -r ansible/requirements.yml
-```
-
-### 4. Run the playbook
-
-```bash
-ansible-playbook -i ansible/inventory.ini ansible/deploy.yml \
-  -u YOUR_SSH_USER \
-  -e deploy_user=YOUR_SSH_USER \
-  -e deploy_group=YOUR_SSH_USER \
-  --ask-vault-pass
-```
-
-The playbook is **idempotent** — safe to re-run for updates and config changes.
-Container restarts are triggered automatically when the rendered config changes.
-
-### 5. Verify
-
-```bash
-# Entity Configuration (signed JWT)
-curl -s https://trust-anchor.dep.dev.rciam.grnet.gr/.well-known/openid-federation | head -c 200
-
-# List enrolled subordinates
-curl -s https://trust-anchor.dep.dev.rciam.grnet.gr/list
-```
+With `kms: db` the TA's private keys live in PostgreSQL. Every deploy checks
+the key table before starting Lighthouse: an existing TA (default) must have
+keys, a bootstrap must start from an empty table. A lost or wrong database
+can therefore never silently create a new TA identity.
 
 ---
 
 ## Admin API
 
-Lighthouse 0.20.x exposes a REST Admin API on port `7673` for managing
-subordinate entities, federation metadata, signing key rotation, and statistics.
-This is the **primary management interface** — it replaces the legacy `lhcli`
-CLI tool.
-
-> **Note:** the Admin API does not fetch a subordinate's keys for you. To
-> enroll a live entity by auto-fetching its keys, use the `/enroll` endpoint
-> (port 7672) — see [ADMIN_API.md](ADMIN_API.md) §9.
-
-**Port 7673 is bound to loopback only** (`127.0.0.1:7673:7673`) and is
-additionally blocked by Caddy on port 443. Access it exclusively via SSH tunnel.
-
-> **Full runbook:** [ADMIN_API.md](ADMIN_API.md)
-
-### Quick start
+Port `7673`, bound to loopback and blocked by Caddy — use an SSH tunnel:
 
 ```bash
-# 1. Open tunnel (keep open for the session)
-ssh -L 7673:localhost:7673 YOUR_USER@trust-anchor.dep.dev.rciam.grnet.gr
-
-# 2. Swagger UI — open in browser
-#    http://localhost:7673/api/v1/admin/docs
-
-# 3. Create the first admin user (no auth required for first user only)
-curl -s -X POST http://localhost:7673/api/v1/admin/users \
-  -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"YOUR_STRONG_PASSWORD"}'
-
-# 4. Enroll a subordinate (auto-fetches its keys — recommended)
-#    Needs a separate tunnel to the main port: ssh -L 7672:localhost:7672 trust-anchor
-curl -i "http://localhost:7672/enroll?sub=https://some-idp.example.org"
-#
-#    Admin API alternative: does NOT auto-fetch keys — you must supply a jwks,
-#    and the field is "entity_id" (default status "active" requires keys):
-#    curl -s -u "admin:PASSWORD" -X POST http://localhost:7673/api/v1/admin/subordinates \
-#      -H 'Content-Type: application/json' \
-#      -d '{"entity_id":"https://some-idp.example.org","jwks":{"keys":[ ... ]}}'
-
-# 5. List subordinates
-curl -s -u "admin:PASSWORD" \
-  http://localhost:7673/api/v1/admin/subordinates | python3 -m json.tool
-
-# 6. Remove a subordinate
-curl -s -u "admin:PASSWORD" -X DELETE \
-  "http://localhost:7673/api/v1/admin/subordinates/https%3A%2F%2Fsome-idp.example.org"
+ssh -L 7673:localhost:7673 YOUR_USER@<ta-host>
+# Swagger UI: http://localhost:7673/api/v1/admin/docs
+curl -s -u "admin:PASSWORD" http://localhost:7673/api/v1/admin/subordinates | python3 -m json.tool
 ```
 
-See [ADMIN_API.md](ADMIN_API.md) for the full API surface: users, metadata
-management, lifetimes, JWT decoding, and the legacy `/enroll` endpoint.
+Enrol a live entity (auto-fetches its keys) through a tunnel to port 7672:
+
+```bash
+ssh -L 7672:localhost:7672 YOUR_USER@<ta-host>
+curl -i "http://localhost:7672/enroll?sub=https://some-idp.example.org"
+```
+
+Full runbook: [ADMIN_API.md](ADMIN_API.md). Note: since 0.24 `PUT` is a full
+replacement — use `PATCH` for partial updates.
 
 ---
 
@@ -200,20 +153,21 @@ management, lifetimes, JWT decoding, and the legacy `/enroll` endpoint.
 | Endpoint | Description |
 |---|---|
 | `/.well-known/openid-federation` | Signed Entity Configuration JWT |
-| `/list` | List of enrolled subordinate entity identifiers |
-| `/fetch?sub=<entity_id>` | Signed Entity Statement for a specific subordinate |
-| `/resolve?sub=<entity_id>&trust_anchor=<ta>` | Full trust chain resolution |
+| `/list` | Enrolled subordinate entity identifiers |
+| `/fetch?sub=<entity_id>` | Signed subordinate statement |
+| `/resolve?sub=<entity_id>&trust_anchor=<ta>` | Trust chain resolution |
+| `/enroll-request?sub=<entity_id>` | Self-service enrolment request (stays `pending`) |
 
 ---
 
-## Secrets summary
+## Secrets
 
-| Secret | Location | Vault key |
-|---|---|---|
-| PostgreSQL password | `ansible/group_vars/trust_anchors/vault.yml` (gitignored) | `vault_postgres_password` |
-| Admin API password | Set manually after deploy (not stored in repo) | — |
-| TLS private key | Managed by Caddy in `caddy/data/` (gitignored) | — |
-| Signing keys | `lighthouse/data/signing/` (gitignored) | — |
+| Secret | Location |
+|---|---|
+| PostgreSQL password | `vault_postgres_password` (per-env vault) |
+| Admin API password | `vault_admin_password` (per-env vault) |
+| **TA private keys** | PostgreSQL `private_keys_federation` → **every DB backup contains them** |
+| TLS key | Caddy, `/opt/lighthouse-ta/caddy/data` |
 
 ---
 
@@ -222,7 +176,7 @@ management, lifetimes, JWT decoding, and the legacy `/enroll` endpoint.
 | Resource | URL |
 |---|---|
 | Lighthouse GitHub | <https://github.com/go-oidfed/lighthouse> |
-| Lighthouse documentation | <https://go-oidfed.github.io/lighthouse/> |
+| Documentation | <https://go-oidfed.github.io/lighthouse/> |
 | Configuration reference | <https://go-oidfed.github.io/lighthouse/config/> |
-| Admin API reference | <https://go-oidfed.github.io/lighthouse/api/admin/> |
-| Docker Hub image | <https://hub.docker.com/r/oidfed/lighthouse> |
+| Migration to 0.22 | <https://go-oidfed.github.io/lighthouse/migration/0.22/> |
+| OpenID Federation 1.0 | <https://openid.net/specs/openid-federation-1_0.html> |

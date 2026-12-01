@@ -1,0 +1,47 @@
+---
+# Admin API user. Lighthouse allows creating the FIRST user without
+# authentication; afterwards every call needs HTTP Basic Auth.
+# - existing DB: assert that vault_admin_password is accepted
+# - fresh DB:    create the user from Vault
+
+- name: Wait for the Admin API
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: 7673
+    timeout: 120
+
+- name: Check Admin API credentials from Vault
+  ansible.builtin.uri:
+    url: http://127.0.0.1:7673/api/v1/admin/users
+    url_username: "{{ lighthouse_admin_user }}"
+    url_password: "{{ vault_admin_password }}"
+    force_basic_auth: true
+    status_code: [200, 401]
+  register: lighthouse_admin_auth
+  no_log: true
+
+- name: Create the first admin user (fresh database only)
+  ansible.builtin.uri:
+    url: http://127.0.0.1:7673/api/v1/admin/users
+    method: POST
+    body_format: json
+    body:
+      username: "{{ lighthouse_admin_user }}"
+      password: "{{ vault_admin_password }}"
+    status_code: [200, 201, 401, 403, 409]
+  register: lighthouse_admin_create
+  when: lighthouse_admin_auth.status == 401
+  no_log: true
+
+- name: Assert the Admin API accepts the Vault credentials
+  ansible.builtin.assert:
+    that: >-
+      lighthouse_admin_auth.status == 200 or
+      (lighthouse_admin_create.status | default(0)) in [200, 201]
+    fail_msg: >-
+      Admin API rejected user '{{ lighthouse_admin_user }}' with vault_admin_password
+      and a first user could not be created (users already exist).
+      Align vault_admin_password with the existing admin password.
+    success_msg: >-
+      Admin API user '{{ lighthouse_admin_user }}'
+      {{ 'created' if lighthouse_admin_auth.status == 401 else 'verified' }}.

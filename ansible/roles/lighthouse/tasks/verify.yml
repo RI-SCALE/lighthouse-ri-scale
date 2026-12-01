@@ -1,0 +1,75 @@
+---
+# Post-deploy verification — runs on the TA host itself.
+
+- name: Wait for Lighthouse (local :7672)
+  ansible.builtin.uri:
+    url: http://127.0.0.1:7672/.well-known/openid-federation
+    status_code: 200
+  register: lighthouse_local_ec
+  retries: 24
+  delay: 5
+  until: lighthouse_local_ec.status == 200
+
+- name: Fetch the public Entity Configuration (via Caddy, TLS validated)
+  ansible.builtin.uri:
+    url: "{{ lighthouse_entity_id }}/.well-known/openid-federation"
+    return_content: true
+    validate_certs: true
+    status_code: 200
+  register: lighthouse_public_ec
+  retries: 12
+  delay: 5
+  until: lighthouse_public_ec.status == 200
+
+- name: Decode the Entity Configuration
+  ansible.builtin.set_fact:
+    lighthouse_ec: "{{ _p | b64decode | from_json }}"
+  vars:
+    _raw: "{{ lighthouse_public_ec.content.strip().split('.')[1] | replace('-', '+') | replace('_', '/') }}"
+    _p: "{{ _raw + '=' * ((4 - (_raw | length) % 4) % 4) }}"
+
+- name: Assert Entity Configuration identity
+  ansible.builtin.assert:
+    that:
+      - lighthouse_ec.iss == lighthouse_entity_id
+      - lighthouse_ec.sub == lighthouse_entity_id
+      - lighthouse_ec.jwks.keys | length > 0
+    fail_msg: "Entity Configuration iss/sub do not match {{ lighthouse_entity_id }}"
+    quiet: true
+
+- name: Assert the TA publishes the expected key IDs
+  ansible.builtin.assert:
+    that: (lighthouse_ec.jwks.keys | map(attribute='kid') | sort) == (lighthouse_expected_kids | sort)
+    fail_msg: >-
+      TA key IDs changed! published={{ lighthouse_ec.jwks.keys | map(attribute='kid') | sort }}
+      expected={{ lighthouse_expected_kids | sort }}
+    success_msg: "TA key IDs unchanged: {{ lighthouse_expected_kids | sort }}"
+  when: lighthouse_expected_kids | length > 0
+
+- name: Check /list
+  ansible.builtin.uri:
+    url: "{{ lighthouse_entity_id }}{{ lighthouse_endpoint_paths.list }}"
+    return_content: true
+    status_code: 200
+  register: lighthouse_list
+
+- name: Check /resolve for every expected entity
+  ansible.builtin.uri:
+    url: >-
+      {{ lighthouse_entity_id }}{{ lighthouse_endpoint_paths.resolve }}?sub={{ item | urlencode }}&trust_anchor={{ lighthouse_entity_id | urlencode }}
+    status_code: 200
+    timeout: 60
+  loop: "{{ lighthouse_expected_resolvable }}"
+  register: lighthouse_resolve
+  retries: 3
+  delay: 5
+  until: lighthouse_resolve.status == 200
+
+- name: Deployment summary
+  ansible.builtin.debug:
+    msg:
+      - "Trust Anchor UP: {{ lighthouse_ec.iss }}"
+      - "Image: {{ lighthouse_image }} | KMS: {{ lighthouse_kms }}"
+      - "Published kids: {{ lighthouse_ec.jwks.keys | map(attribute='kid') | list }}"
+      - "Subordinates (/list): {{ lighthouse_list.json | default([]) | length }}"
+      - "Resolved OK: {{ lighthouse_expected_resolvable | length }} / {{ lighthouse_expected_resolvable | length }}"

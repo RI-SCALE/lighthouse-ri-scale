@@ -1,15 +1,13 @@
 ---
-# deploy.yml — Lighthouse Trust Anchor deployment playbook
+# deploy.yml — Lighthouse Trust Anchor deployment (all environments).
 #
-# Usage:
-#   ansible-playbook -i ansible/inventory.ini ansible/deploy.yml
+#   ansible-playbook -i ansible/inventories/<env>/hosts.ini ansible/deploy.yml \
+#     -u <ssh-user> --vault-password-file ~/.vault_pass
 #
-# Dry-run (check mode):
-#   ansible-playbook -i ansible/inventory.ini ansible/deploy.yml --check --diff
+# Dry run:           add --check --diff
+# Brand-new TA only: add -e lighthouse_bootstrap=true (first run, generates keys)
 #
-# Requirements:
-#   pip install ansible
-#   ansible-galaxy collection install community.docker
+# Requirements: ansible-galaxy collection install -r ansible/requirements.yml
 
 - name: Deploy Lighthouse Trust Anchor
   hosts: trust_anchors

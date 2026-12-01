@@ -1,0 +1,108 @@
+---
+# Images, key guard, endpoint seeding and container convergence.
+
+- name: Pull images
+  community.docker.docker_compose_v2_pull:
+    project_src: "{{ deploy_dir }}"
+  become: true
+
+- name: Start PostgreSQL first (Lighthouse needs DB state before it starts)
+  community.docker.docker_compose_v2:
+    project_src: "{{ deploy_dir }}"
+    services: [postgres]
+    state: present
+    wait: true
+    wait_timeout: 180
+  become: true
+
+# ---------------------------------------------------------------------------
+# Key guard (kms: db)
+# An existing TA must find its private keys in the DB. A brand-new TA must
+# start from an empty key table. Anything else is refused, so an empty or
+# wrong database can never silently produce a new Trust Anchor identity.
+# ---------------------------------------------------------------------------
+- name: Count TA private keys in the database
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - ta-postgres
+      - psql
+      - -U
+      - "{{ lighthouse_pg_user }}"
+      - -d
+      - "{{ lighthouse_pg_db }}"
+      - -Atc
+      - "SELECT count(*) FROM private_keys_federation"
+  register: lighthouse_pk_count
+  changed_when: false
+  failed_when: false
+  when: lighthouse_kms == 'db'
+  become: true
+
+- name: Assert key state matches lighthouse_bootstrap
+  ansible.builtin.assert:
+    that: >-
+      (lighthouse_bootstrap | bool and _keys == 0) or
+      (not (lighthouse_bootstrap | bool) and _keys > 0)
+    fail_msg: >-
+      Refusing to start Lighthouse: found {{ _keys }} TA private key(s) in the DB
+      while lighthouse_bootstrap={{ lighthouse_bootstrap }}.
+      {{ 'An existing TA must have its keys in the DB (restore the DB or migrate the PEM keys).'
+         if not (lighthouse_bootstrap | bool) else
+         'Bootstrap is only allowed on an empty key table — drop -e lighthouse_bootstrap=true.' }}
+    success_msg: "Key guard OK: {{ _keys }} TA private key(s) in the DB."
+  vars:
+    _keys: "{{ (lighthouse_pk_count.rc == 0) | ternary(lighthouse_pk_count.stdout | int, 0) }}"
+  when: lighthouse_kms == 'db'
+
+# ---------------------------------------------------------------------------
+# Federation endpoints + trust anchors -> DB (Lighthouse >= 0.22).
+# config2db skips existing rows; when the seed file changed it runs with
+# --force so the DB follows Ansible (Ansible owns this configuration).
+# Lighthouse loads endpoints at startup, so a DB change triggers a restart.
+# ---------------------------------------------------------------------------
+- name: Seed federation endpoints and trust anchors into the DB
+  ansible.builtin.command:
+    argv:
+      - docker
+      - run
+      - --rm
+      - --network
+      - ta-net
+      - --env-file
+      - "{{ deploy_dir }}/.env"
+      - -v
+      - "{{ deploy_dir }}/lighthouse/seed:/seed:ro"
+      - --entrypoint
+      - /bin/sh
+      - "{{ lighthouse_image }}"
+      - -c
+      - >-
+        /lhmigrate config2db --config=/seed/endpoints-seed.yaml
+        --db-type=postgres --db-dsn="$LH_STORAGE_DSN"
+        --only=trust_anchors,endpoints
+        {{ '--force' if lighthouse_seed_file is changed else '' }}
+  register: lighthouse_seed
+  changed_when: "lighthouse_seed.stdout is search('Total: ([1-9][0-9]* created|0 created, [1-9][0-9]* updated)')"
+  failed_when: >-
+    lighthouse_seed.rc != 0 or
+    lighthouse_seed.stdout is search(', [1-9][0-9]* errors')
+  notify: Restart lighthouse
+  become: true
+
+- name: Show endpoint seed summary
+  ansible.builtin.debug:
+    msg: "{{ lighthouse_seed.stdout_lines | select('search', 'Total:|endpoints|trust_anchors') | list }}"
+
+- name: Converge the Compose stack
+  community.docker.docker_compose_v2:
+    project_src: "{{ deploy_dir }}"
+    state: present
+    wait: true
+    wait_timeout: 180
+  become: true
+  register: lighthouse_compose
+
+- name: Apply pending restarts (config / seed / Caddyfile changes)
+  ansible.builtin.meta: flush_handlers

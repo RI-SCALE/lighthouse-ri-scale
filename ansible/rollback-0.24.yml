@@ -1,0 +1,114 @@
+---
+# ONE-OFF: roll a TA back to the state captured by migrate-0.24.yml --tags backup.
+# Restores the PostgreSQL database (drop + restore from pg_dump) and the whole
+# deployment directory (0.20.x compose/config, .env, PEM keys), then verifies
+# that the TA publishes the baseline key IDs and the baseline entities resolve.
+#
+#   ansible-playbook -i ansible/inventories/dev/hosts.ini ansible/rollback-0.24.yml \
+#     -u <ssh-user> --vault-password-file ~/.vault_pass \
+#     -e migration_id=<id> -e rollback_confirm=yes
+#
+# DESTRUCTIVE for anything written after the backup (DB is replaced).
+
+- name: "Rollback 0.24 migration"
+  hosts: trust_anchors
+  gather_facts: false
+  vars:
+    _lh_defaults: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/roles/lighthouse/defaults/main.yml') | from_yaml }}"
+    deploy_dir: "{{ _lh_defaults.deploy_dir }}"
+    lighthouse_pg_user: "{{ _lh_defaults.lighthouse_pg_user }}"
+    lighthouse_pg_db: "{{ _lh_defaults.lighthouse_pg_db }}"
+    lighthouse_admin_user: "{{ _lh_defaults.lighthouse_admin_user }}"
+    migration_local_dir: "{{ lookup('env', 'HOME') }}/lighthouse-backups/{{ migration_id }}"
+    rollback_remote_dir: "/var/backups/lighthouse-ta/{{ migration_id }}-restore"
+  tasks:
+    - name: Require explicit confirmation and migration_id
+      ansible.builtin.assert:
+        that:
+          - migration_id is defined
+          - rollback_confirm | default('') == 'yes'
+        fail_msg: "Pass -e migration_id=<id> -e rollback_confirm=yes"
+
+    - name: Assert local backup artefacts exist
+      ansible.builtin.stat:
+        path: "{{ migration_local_dir }}/{{ item }}"
+      loop: [baseline.json, lighthouse.pgdump, deploy_dir.tar.gz]
+      register: _art
+      delegate_to: localhost
+      failed_when: not _art.stat.exists or _art.stat.size == 0
+
+    - name: Load baseline
+      ansible.builtin.set_fact:
+        baseline: "{{ lookup('file', migration_local_dir + '/baseline.json') | from_json }}"
+
+    - name: Upload backup artefacts
+      ansible.builtin.copy:
+        src: "{{ migration_local_dir }}/{{ item }}"
+        dest: "{{ rollback_remote_dir }}/"
+        owner: root
+        group: root
+        mode: "0600"
+      loop: [lighthouse.pgdump, deploy_dir.tar.gz]
+      become: true
+
+    - name: Stop Lighthouse and Caddy
+      ansible.builtin.command: docker stop -t 30 ta-lighthouse ta-caddy
+      register: _stop
+      changed_when: true
+      failed_when: false
+      become: true
+
+    - name: Ensure PostgreSQL is running
+      ansible.builtin.command: docker start ta-postgres
+      changed_when: false
+      become: true
+
+    - name: Wait for PostgreSQL
+      ansible.builtin.command: docker exec ta-postgres pg_isready -U {{ lighthouse_pg_user }}
+      register: _ready
+      retries: 24
+      delay: 5
+      until: _ready.rc == 0
+      changed_when: false
+      become: true
+
+    - name: Drop and recreate the database
+      ansible.builtin.shell: |
+        set -euo pipefail
+        docker exec ta-postgres dropdb -U {{ lighthouse_pg_user }} --if-exists --force {{ lighthouse_pg_db }}
+        docker exec ta-postgres createdb -U {{ lighthouse_pg_user }} -O {{ lighthouse_pg_user }} {{ lighthouse_pg_db }}
+      args:
+        executable: /bin/bash
+      become: true
+
+    - name: Restore the database from pg_dump
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        docker exec -i ta-postgres pg_restore -U {{ lighthouse_pg_user }} -d {{ lighthouse_pg_db }}
+        --no-owner --exit-on-error < {{ rollback_remote_dir }}/lighthouse.pgdump
+      args:
+        executable: /bin/bash
+      become: true
+
+    - name: Restore the deployment directory (0.20.x files, .env, PEM keys)
+      ansible.builtin.command:
+        argv: [tar, -C, "{{ deploy_dir | dirname }}", -xzpf, "{{ rollback_remote_dir }}/deploy_dir.tar.gz"]
+      become: true
+
+    - name: Start the restored stack
+      ansible.builtin.command: docker compose up -d
+      args:
+        chdir: "{{ deploy_dir }}"
+      become: true
+
+    - name: Verify restored state
+      ansible.builtin.import_tasks: migrate-0.24/snapshot.yml
+
+    - name: Assert rollback matches the baseline
+      ansible.builtin.assert:
+        that:
+          - snapshot.image == baseline.image
+          - snapshot.ec.kids == baseline.ec.kids
+          - snapshot.list == baseline.list
+        fail_msg: "Rollback state differs from baseline: {{ snapshot }}"
+        success_msg: "Rolled back to {{ snapshot.image }}; kids {{ snapshot.ec.kids }}; resolve {{ snapshot.resolve }}"
