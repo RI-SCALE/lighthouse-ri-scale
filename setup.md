@@ -35,10 +35,10 @@ Design decisions:
   (Lighthouse does not expand environment variables in its config).
 - **All state is in PostgreSQL** (volume `lighthouse-ta_postgres_data`):
   subordinates and their JWKS, federation endpoints, trust anchors, metadata,
-  lifetimes, admin users, statistics **and the TA private keys** (`kms: db`).
+  lifetimes, admin users, statistics **and the TA private keys**.
   Since Lighthouse 0.22 `config.yaml` holds only process settings.
 - **Federation endpoints and trust anchors are owned by Ansible**: seeded
-  into the DB from `templates/endpoints-seed.yaml.j2` (`lhmigrate config2db`),
+  into the DB from `templates/endpoints-seed.yaml.j2`,
   overwritten when the seed changes.
 - **Logs are bounded**: containers 50 MB × 5 (Caddy access log 50 MB × 10),
   `logrotate` on the host, journal capped at 500 MB, UFW packet logging off.

@@ -2,8 +2,7 @@
 
 Ansible deployment of a [Lighthouse](https://github.com/go-oidfed/lighthouse)
 **OpenID Federation Trust Anchor** for the RI / e-Infra AAI federation.
-One role, one playbook, per-environment inventories — dev and prod are
-deployed by exactly the same code.
+
 
 | Environment | Entity ID |
 |---|---|
