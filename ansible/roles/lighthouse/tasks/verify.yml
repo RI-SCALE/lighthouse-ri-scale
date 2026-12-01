@@ -33,15 +33,15 @@
     that:
       - lighthouse_ec.iss == lighthouse_entity_id
       - lighthouse_ec.sub == lighthouse_entity_id
-      - lighthouse_ec.jwks.keys | length > 0
+      - lighthouse_ec.jwks['keys'] | length > 0
     fail_msg: "Entity Configuration iss/sub do not match {{ lighthouse_entity_id }}"
     quiet: true
 
 - name: Assert the TA publishes the expected key IDs
   ansible.builtin.assert:
-    that: (lighthouse_ec.jwks.keys | map(attribute='kid') | sort) == (lighthouse_expected_kids | sort)
+    that: (lighthouse_ec.jwks['keys'] | map(attribute='kid') | sort) == (lighthouse_expected_kids | sort)
     fail_msg: >-
-      TA key IDs changed! published={{ lighthouse_ec.jwks.keys | map(attribute='kid') | sort }}
+      TA key IDs changed! published={{ lighthouse_ec.jwks['keys'] | map(attribute='kid') | sort }}
       expected={{ lighthouse_expected_kids | sort }}
     success_msg: "TA key IDs unchanged: {{ lighthouse_expected_kids | sort }}"
   when: lighthouse_expected_kids | length > 0
@@ -70,6 +70,6 @@
     msg:
       - "Trust Anchor UP: {{ lighthouse_ec.iss }}"
       - "Image: {{ lighthouse_image }} | KMS: {{ lighthouse_kms }}"
-      - "Published kids: {{ lighthouse_ec.jwks.keys | map(attribute='kid') | list }}"
+      - "Published kids: {{ lighthouse_ec.jwks['keys'] | map(attribute='kid') | list }}"
       - "Subordinates (/list): {{ lighthouse_list.json | default([]) | length }}"
       - "Resolved OK: {{ lighthouse_expected_resolvable | length }} / {{ lighthouse_expected_resolvable | length }}"

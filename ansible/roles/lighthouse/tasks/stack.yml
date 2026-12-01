@@ -43,8 +43,8 @@
 - name: Assert key state matches lighthouse_bootstrap
   ansible.builtin.assert:
     that: >-
-      (lighthouse_bootstrap | bool and _keys == 0) or
-      (not (lighthouse_bootstrap | bool) and _keys > 0)
+      (lighthouse_bootstrap | bool and (_keys | int) == 0) or
+      (not (lighthouse_bootstrap | bool) and (_keys | int) > 0)
     fail_msg: >-
       Refusing to start Lighthouse: found {{ _keys }} TA private key(s) in the DB
       while lighthouse_bootstrap={{ lighthouse_bootstrap }}.

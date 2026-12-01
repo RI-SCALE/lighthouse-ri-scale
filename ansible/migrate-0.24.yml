@@ -319,7 +319,7 @@
           - snapshot.db_counts.users == baseline.db_counts.users
           - snapshot.db_counts.public_keys_federation == baseline.db_counts.public_keys_federation
           - snapshot.db_counts.private_keys_federation == (baseline.ec.kids | length)
-          - snapshot.db_counts.federation_endpoints > 0
+          - (snapshot.db_counts.federation_endpoints | int) > 0
         fail_msg: >-
           MIGRATION VERIFY FAILED. resolve regressions: {{ _regressed }};
           federation_entity changes: {{ _fe_changed }}.

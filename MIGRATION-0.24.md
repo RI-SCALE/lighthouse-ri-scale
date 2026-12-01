@@ -37,6 +37,18 @@ P="ansible-playbook -i ansible/inventories/dev/hosts.ini ansible/migrate-0.24.ym
 | 3 | `$P --tags migrate` | **Yes** (downtime ~1–2 min) | Refuses without baseline + backups. Stops Lighthouse, stages only `<kid>.pem`, `lhmigrate pem-to-db`, asserts DB kids == TA kids, then runs the standard `lighthouse` role (0.24 config, key guard, endpoint seed, start, admin check, post-checks). |
 | 4 | `$P --tags compare` | No | New snapshot → `post.json`; asserts identical iss, kids, `/list`, subordinates (status + JWKS kids), no `/resolve` regressions, unchanged `federation_entity` metadata, DB counts. |
 
+### If `migrate` fails after "Assert DB private keys == published TA kids"
+
+The keys are already in the DB — do **not** re-run `--tags migrate`
+(it would import them again). Fix the cause and resume with the standard
+role, then run phase 4:
+
+```bash
+ansible-playbook -i ansible/inventories/dev/hosts.ini ansible/deploy.yml \
+  -u <ssh-user> --vault-password-file ~/.vault_pass
+$P --tags compare
+```
+
 ## Rollback
 
 ```bash
@@ -57,6 +69,13 @@ the backup (e.g. new enrolments) is lost.
 `/list`, every `/fetch` statement, subordinates + JWKS, users. EC and
 subordinate statements signed by 0.24 verify against the distributed TA JWKS.
 `config2db`: 6 created → re-run 6 skipped → `--force` 6 updated.
+
+## Dev result (2026-12-01, `migration_id` 20261201-lh024)
+
+Migrated 0.20.3 → 0.24.0; compare phase passed (identical identity, kids,
+`/list`, subordinates, metadata; 3/3 resolve). Downtime ~4 min — the first
+run stopped at the key guard (type bug, fixed) and was resumed via
+`deploy.yml` as described above.
 
 ## After a successful migration
 
